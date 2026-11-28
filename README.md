@@ -30,6 +30,17 @@
 
 网关 18368，直连 FastAPI 19368，开发库 PostgreSQL 17868。API 和分类 worker 共用 Python 镜像，Redis 提供运行健康心跳。SEED_DEMO 控制初始化演示数据。登录 /auth/login 后用 Bearer token 调用领域接口。独立开发时先启动 Redis 与 PostgreSQL，再按 backend/requirements.txt 安装包，从 backend 目录使用 docker-compose.yml 中 API 和 worker 的环境变量与启动命令。
 
+## 自适应序贯诊断
+
+赛前不必再把六种图案全部扫完。`/adaptive` 接口让技术员边扫边判，模型只用现场已扫的图案，从 `reference_trace` 参考样本估计各故障（normal / contact_drift / mapping_shift）的后验概率：
+
+1. `POST /adaptive/boards/{code}/sessions` 开始一次自适应诊断，记录当时参考包的 sha256。
+2. 每扫一个图案 `POST /adaptive/sessions/{id}/readings` 落读数；`POST /adaptive/sessions/{id}/decisions` 领下一步。两者也可经 `POST /adaptive/sessions/{id}/reading-decision` 在同一事务里一起提交——读数先落定，再按新版本给决定。
+3. 决定有三种：把握够了给 `diagnose`（带标签与后验）；拿不准给 `next_pattern`，即对未扫图案计算期望信息增益（后验的期望 KL 散度）后选出最能分开候选故障的一项；扫完仍分不清、或剩余图案增益都低于 `ADAPTIVE_MIN_GAIN` 时给 `hand_off` 交人工。
+4. `GET /adaptive/sessions/{id}/decisions` 可回溯每次决定，每条记录都快照了当时使用的读数、后验和信息增益。
+
+读数可补正：同图案再次提交即 UPSERT，`corrected_count` 加一并提升 `reading_revision`，旧决定保留在旧版本上（视为过期），新决定按新读数判。同版读数只产生一个决定——`adaptive_decision` 对 `(session_id, reading_revision)` 唯一，重试同版请求直接返回原答复，不重新选择、不改原答复；请求里的 `reading_revision` 与库内不一致会被拒绝。会话一旦 `decided` 或 `handed_off` 即锁定，再扫需开会话。阈值由 `ADAPTIVE_CONFIDENCE`、`ADAPTIVE_MIN_GAIN` 控制。
+
 ## 特征、模型和签发
 
 - 每个图案使用 14 位灯段掩码。错误位分为预期未亮、意外点亮、重复扫描改变、两次都重复错位、左右排错误。计时以毫秒计，电流以 mA 计。
